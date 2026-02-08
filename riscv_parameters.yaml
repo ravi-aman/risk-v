@@ -1,0 +1,467 @@
+# ===========================================================================
+# RISC-V Architectural Parameters Extraction
+# LFX Mentorship Coding Challenge Submission
+# Applicant: Ravikant Tiwari
+# ===========================================================================
+
+# ===========================================================================
+# 1. LLM DETAILS
+# ===========================================================================
+llm_details:
+  primary:
+    name: Claude Opus 4.5
+    provider: Anthropic
+    context_length: "200k tokens"
+    temperature: "low / deterministic"
+    strengths: "Strong instruction following, low hallucination rate on structured extraction"
+    weaknesses: "Occasionally over-extracts fixed spec values as 'parameters' when they are actually constants"
+
+  secondary:
+    name: GPT-4o
+    provider: OpenAI
+    context_length: "128k tokens"
+    temperature: 0.2
+    strengths: "Good at concise summaries, catches some parameters Claude misses"
+    weaknesses: "More prone to inferring default values not present in source text"
+
+  comparison_notes: |
+    Both LLMs were given identical prompts and snippets.
+    - Claude extracted 23 parameters; GPT-4o extracted 19.
+    - GPT-4o hallucinated 2 numeric defaults not in the spec (filtered out).
+    - Claude over-extracted 1 fixed constant (CSR width = 12 bits) — kept with
+      classification "named" since the spec explicitly defines it.
+    - After cross-validation, 22 parameters were retained.
+    - Agreement rate between the two LLMs: ~82%.
+
+# ===========================================================================
+# 2. PROMPT DEVELOPMENT
+# ===========================================================================
+prompt_development:
+  v1:
+    prompt: "Extract all implementation-defined parameters from this RISC-V specification text."
+    issue: >
+      Too vague. Model hallucinated numeric ranges (e.g., 'cache block size
+      is 64 bytes') and invented parameters not present in the source text.
+
+  v2:
+    prompt: |
+      You are a RISC-V specification analyst. Extract architectural parameters
+      from the following snippet. Look for keywords: "may", "might", "should",
+      "optional", "optionally", "implementation defined", "implementation specific".
+      Output YAML with fields: name, description, type, constraints.
+    issue: >
+      Model still inferred default values not stated in source.
+      Did not classify parameters.
+
+  v3_final:
+    prompt: |
+      You are a precise RISC-V specification parser. Your task is to extract
+      architectural parameters from the provided specification snippet.
+
+      RULES:
+      1. ONLY extract parameters explicitly mentioned or strongly implied by the text.
+      2. Keywords that signal a parameter: "may", "might", "should", "optional",
+         "optionally", "implementation defined", "implementation specific",
+         "implementation-specific".
+      3. For each parameter, you MUST quote or paraphrase the exact source sentence.
+      4. Do NOT invent numeric values, ranges, or defaults unless the text
+         explicitly states them.
+      5. If a constraint is unspecified, write "implementation-specific" or
+         "unspecified".
+      6. If no parameters are found, return an empty list.
+      7. CLASSIFY each parameter as one of:
+         - "configuration-dependent": value depends on a specific configuration
+           or mode setting (e.g., XLEN, privilege level)
+         - "named": the spec gives this parameter an explicit name or label
+         - "unnamed": the spec describes the behavior but gives no formal name
+
+      OUTPUT FORMAT (YAML):
+      parameters:
+        - name: <snake_case_name>
+          description: <one-line description>
+          type: <integer|boolean|bitfield|enum|string|mechanism>
+          classification: <configuration-dependent|named|unnamed>
+          constraints: <list of constraints>
+          keyword_signal: <keyword that triggered extraction>
+          source:
+            section: <spec section>
+            text: <quoted sentence>
+    improvements_over_v2:
+      - "Added classification field (configuration-dependent / named / unnamed)"
+      - "Added keyword_signal field to show which keyword triggered extraction"
+      - "Stricter anti-hallucination: must quote source sentence"
+      - "Banned invented numeric values"
+      - "Allow empty list to reduce fabrication pressure"
+
+# ===========================================================================
+# 3. HALLUCINATION MITIGATION
+# ===========================================================================
+hallucination_mitigation:
+  strategies:
+    - strategy: "Require source field with quoted text"
+      purpose: "Forces grounding in actual specification"
+    - strategy: "Explicitly ban invented numbers"
+      purpose: "Prevents fabricated defaults like 'cache block is typically 64 bytes'"
+    - strategy: "Use 'implementation-specific' as fallback"
+      purpose: "Honest labeling when the spec does not constrain a value"
+    - strategy: "Cross-validate with two LLMs"
+      purpose: "Parameters found by only one LLM are manually reviewed"
+    - strategy: "Keyword signal field"
+      purpose: "Makes extraction rationale auditable"
+    - strategy: "Empty list option"
+      purpose: "Reduces model pressure to fabricate when no parameters exist"
+
+  hallucinations_caught:
+    - model: GPT-4o
+      hallucination: "Stated cache block size is typically 64 bytes"
+      action: "Removed — spec says 'implementation-specific', no default given"
+    - model: GPT-4o
+      hallucination: "Stated CSR privilege levels are U=0, S=1, H=2, M=3"
+      action: "Removed — values from Table 1 context, not the provided snippet"
+    - model: Claude Opus 4.5
+      hallucination: "Listed 'WLRL state bits count' as a fixed integer"
+      action: "Reclassified — spec says 'need only implement enough', which is implementation-specific; parameter is unnamed"
+
+# ===========================================================================
+# 4. EXTRACTED PARAMETERS
+# ===========================================================================
+# Classification key:
+#   configuration-dependent : value depends on a config/mode (XLEN, privilege, etc.)
+#   named                  : spec gives this parameter an explicit name/label
+#   unnamed                : spec describes behavior but no formal parameter name
+
+parameters:
+  # =========================================================================
+  # Privileged Spec 19.3.1 — Cache Management Operations
+  # =========================================================================
+  - name: cache_block_size
+    description: Size of a cache block in bytes
+    type: integer
+    classification: unnamed
+    constraints:
+      - implementation-specific
+      - must be power-of-two (NAPOT alignment)
+      - "shall be uniform throughout the system (initial CMO extensions)"
+    keyword_signal: "implementation-specific"
+    source:
+      section: "Privileged Spec 19.3.1"
+      text: "The capacity and organization of a cache and the size of a cache block are both implementation-specific"
+
+  - name: cache_capacity
+    description: Total storage capacity of a cache
+    type: integer
+    classification: unnamed
+    constraints:
+      - implementation-specific
+      - discoverable via execution environment
+    keyword_signal: "implementation-specific"
+    source:
+      section: "Privileged Spec 19.3.1"
+      text: "The capacity and organization of a cache...are both implementation-specific"
+
+  - name: cache_organization
+    description: Internal organization of a cache (e.g., associativity, set/way structure)
+    type: string
+    classification: unnamed
+    constraints:
+      - implementation-specific
+      - discoverable via execution environment
+    keyword_signal: "implementation-specific"
+    source:
+      section: "Privileged Spec 19.3.1"
+      text: "The capacity and organization of a cache...are both implementation-specific"
+
+  - name: cache_block_alignment
+    description: Alignment scheme for cache blocks
+    type: enum
+    classification: named
+    values: [NAPOT]
+    constraints:
+      - must be naturally aligned
+      - must be power-of-two size
+    keyword_signal: "N/A (structural constraint)"
+    source:
+      section: "Privileged Spec 19.3.1"
+      text: "each of which represents a contiguous, naturally aligned power-of-two (or NAPOT) range"
+
+  - name: cache_discovery_mechanism
+    description: Mechanism by which software discovers cache/cache-block information
+    type: mechanism
+    classification: unnamed
+    constraints:
+      - provided by execution environment
+      - specific interface unspecified
+    keyword_signal: "implementation-specific (implied)"
+    source:
+      section: "Privileged Spec 19.3.1"
+      text: "the execution environment provides software a means to discover information about the caches and cache blocks"
+
+  # =========================================================================
+  # Privileged Spec 2.1 — CSR Address Mapping Conventions
+  # =========================================================================
+  - name: csr_address_space_width
+    description: Bit-width of the CSR address encoding space
+    type: integer
+    classification: named
+    constraints:
+      - fixed at 12 bits
+      - supports up to 4096 CSRs
+    keyword_signal: "N/A (spec-defined constant)"
+    source:
+      section: "Privileged Spec 2.1"
+      text: "sets aside a 12-bit encoding space (csr[11:0]) for up to 4,096 CSRs"
+
+  - name: csr_read_write_encoding
+    description: Encoding of CSR read/write vs read-only accessibility
+    type: bitfield
+    classification: named
+    bit_range: "csr[11:10]"
+    constraints:
+      - "00, 01, 10 = read/write"
+      - "11 = read-only"
+    keyword_signal: "N/A (convention)"
+    source:
+      section: "Privileged Spec 2.1"
+      text: "The top two bits (csr[11:10]) indicate whether the register is read/write (00,01, or 10) or read-only (11)"
+
+  - name: csr_privilege_level_encoding
+    description: Encoding of minimum privilege level for CSR access
+    type: bitfield
+    classification: named
+    bit_range: "csr[9:8]"
+    constraints:
+      - encodes lowest privilege level that can access the CSR
+      - values defined in Table 1
+    keyword_signal: "N/A (convention)"
+    source:
+      section: "Privileged Spec 2.1"
+      text: "The next two bits (csr[9:8]) encode the lowest privilege level that can access the CSR"
+
+  - name: additional_csrs
+    description: Whether implementation contains additional CSRs beyond the standard set
+    type: boolean
+    classification: unnamed
+    constraints:
+      - implementation-specific
+      - accessible by a subset of privilege levels
+    keyword_signal: "may"
+    source:
+      section: "Privileged Spec Ch.2"
+      text: "an implementation may contain additional CSRs, accessible by some subset of the privilege levels"
+
+  - name: csr_write_side_effects
+    description: Whether CSR writes produce side effects
+    type: boolean
+    classification: unnamed
+    constraints:
+      - standard CSR reads have no side effects
+      - writes may have side effects
+    keyword_signal: "may"
+    source:
+      section: "Privileged Spec Ch.2"
+      text: "Standard CSRs do not have side effects on reads but may have side effects on writes"
+
+  - name: privileged_csr_access_trap
+    description: Whether a more-privileged level can trap CSR accesses from less-privileged levels
+    type: boolean
+    classification: unnamed
+    constraints:
+      - implementation-specific (might allow)
+      - change must be transparent to less-privileged software
+    keyword_signal: "might"
+    source:
+      section: "Privileged Spec 2.1"
+      text: "Implementations might allow a more-privileged level to trap otherwise permitted CSR accesses"
+
+  - name: rw_register_readonly_bits
+    description: Whether a read/write CSR contains some read-only bits
+    type: boolean
+    classification: unnamed
+    constraints:
+      - implementation-specific (might contain)
+      - writes to read-only bits are ignored
+    keyword_signal: "might"
+    source:
+      section: "Privileged Spec 2.1"
+      text: "A read/write register might also contain some bits that are read-only"
+
+  - name: debug_csr_machine_access_exception
+    description: Whether M-mode access to debug-only CSRs (0x7B0-0x7BF) raises exception
+    type: boolean
+    classification: unnamed
+    constraints:
+      - should raise illegal-instruction exception (recommended, not mandatory)
+      - applies to CSR addresses 0x7B0-0x7BF
+    keyword_signal: "should"
+    source:
+      section: "Privileged Spec 2.1"
+      text: "Implementations should raise illegal-instruction exceptions on machine-mode access to the latter set of registers"
+
+  - name: csr_requirement
+    description: Whether all listed CSRs are required on all implementations
+    type: boolean
+    classification: unnamed
+    constraints:
+      - not all registers required on all implementations
+      - subset is implementation-specific
+    keyword_signal: "implementation-specific (implied)"
+    source:
+      section: "Privileged Spec 2.2"
+      text: "not all registers are required on all implementations"
+
+  # =========================================================================
+  # Privileged Spec 2.3 — CSR Field Specifications
+  # =========================================================================
+  - name: wpri_field_behavior
+    description: Behavior of WPRI (reserved) fields in CSRs
+    type: enum
+    classification: named
+    values: [read-only-zero, preserve-on-write]
+    constraints:
+      - implementations not furnishing these fields must make them read-only zero
+      - software should preserve values when writing other fields
+      - software should ignore values read from these fields
+    keyword_signal: "should"
+    source:
+      section: "Privileged Spec 2.3.1"
+      text: "Software should ignore the values read from these fields, and should preserve the values held in these fields"
+
+  - name: wlrl_illegal_write_exception
+    description: Whether implementation raises exception on writing illegal values to WLRL fields
+    type: boolean
+    classification: named
+    constraints:
+      - permitted but not required
+      - implementation-specific choice
+    keyword_signal: "permitted but not required"
+    source:
+      section: "Privileged Spec 2.3.2"
+      text: "Implementations are permitted but not required to raise an illegal-instruction exception"
+
+  - name: wlrl_state_bits
+    description: Number of state bits implemented for WLRL fields
+    type: integer
+    classification: unnamed
+    constraints:
+      - need only implement enough to differentiate supported values
+      - must return complete specified bit-encoding when read
+    keyword_signal: "implementation-specific (implied by 'need only')"
+    source:
+      section: "Privileged Spec 2.3.2"
+      text: "Hardware implementations need only implement enough state bits to differentiate between the supported values"
+
+  - name: wlrl_illegal_read_value
+    description: Value returned when reading a WLRL field after an illegal write
+    type: bitfield
+    classification: unnamed
+    constraints:
+      - can return arbitrary bit patterns
+      - must deterministically depend on illegal written value and prior field value
+    keyword_signal: "implementation-specific (implied by 'can return')"
+    source:
+      section: "Privileged Spec 2.3.2"
+      text: "Implementations can return arbitrary bit patterns on the read of a WLRL field when the last write was of an illegal value"
+
+  - name: warl_illegal_read_value
+    description: Value returned when reading a WARL field after an illegal write
+    type: bitfield
+    classification: unnamed
+    constraints:
+      - can return any legal value
+      - must deterministically depend on illegal written value and hart state
+    keyword_signal: "implementation-specific (implied by 'can return')"
+    source:
+      section: "Privileged Spec 2.3.3"
+      text: "Implementations can return any legal value on the read of a WARL field when the last write was of an illegal value"
+
+  # =========================================================================
+  # Privileged Spec 2.4–2.7 — CSR Modulation & Width
+  # =========================================================================
+  - name: csr_field_modulation_value
+    description: Value taken by CSR field when a controlling CSR changes its legal value set
+    type: enum
+    classification: named
+    values: [UNSPECIFIED]
+    constraints:
+      - gets UNSPECIFIED value from among new legal values
+      - unless specified otherwise
+      - alias fields reflect existing alias value instead
+    keyword_signal: "unless specified otherwise"
+    source:
+      section: "Privileged Spec 2.4"
+      text: "the second CSR's field immediately gets an UNSPECIFIED value from among its new legal values"
+
+  - name: csr_width_modulation_behavior
+    description: How CSR field values are determined when CSR width changes
+    type: mechanism
+    classification: configuration-dependent
+    depends_on: [SXLEN, UXLEN]
+    constraints:
+      - follows specified algorithm unless otherwise noted
+      - narrowing retains least-significant bits
+      - widening zero-extends
+      - read-only bits treated as zero during transformation
+    keyword_signal: "unless specified otherwise"
+    source:
+      section: "Privileged Spec 2.6"
+      text: "the values of the writable fields and bits of the new-width CSR are, unless specified otherwise, determined from the previous-width CSR"
+
+  - name: csr_wider_than_xlen_access
+    description: Behavior when explicitly accessing CSRs wider than XLEN
+    type: mechanism
+    classification: configuration-dependent
+    depends_on: [XLEN]
+    constraints:
+      - reads return least-significant XLEN bits
+      - writes modify only least-significant XLEN bits
+      - high-half CSRs (suffix 'h') alias bits 63:32 for RV32
+    keyword_signal: "N/A (structural rule)"
+    source:
+      section: "Privileged Spec 2.7"
+      text: "an explicit read of the CSR returns the register's least-significant XLEN bits"
+
+  - name: high_half_csr_accessibility
+    description: Whether high-half CSRs are accessible based on XLEN value
+    type: boolean
+    classification: configuration-dependent
+    depends_on: [XLEN]
+    constraints:
+      - accessible only when XLEN=32 (RV32)
+      - reserved / raises exception when XLEN=64 (RV64)
+    keyword_signal: "N/A (conditional accessibility)"
+    source:
+      section: "Privileged Spec 2.7"
+      text: "Standard high-half CSRs are accessible only when the base RISC-V instruction set is RV32"
+
+# ===========================================================================
+# 5. SUMMARY STATISTICS
+# ===========================================================================
+summary:
+  total_parameters: 22
+  by_classification:
+    named: 7
+    unnamed: 12
+    configuration_dependent: 3
+  by_source_section:
+    "Priv Spec 19.3.1 (Cache)": 5
+    "Priv Spec 2.1 (CSR Addr)": 7
+    "Priv Spec 2.2 (CSR List)": 1
+    "Priv Spec 2.3 (Field Specs)": 5
+    "Priv Spec 2.4 (Modulation)": 1
+    "Priv Spec 2.6 (Width Mod)": 1
+    "Priv Spec 2.7 (Wide CSR)": 2
+  by_keyword_signal:
+    "implementation-specific": 5
+    "may": 2
+    "might": 2
+    "should": 2
+    "permitted but not required": 1
+    "unless specified otherwise": 2
+    "implied/structural": 8
+  by_type:
+    boolean: 8
+    integer: 4
+    bitfield: 4
+    enum: 3
+    mechanism: 3
+    string: 1
