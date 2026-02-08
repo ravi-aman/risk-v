@@ -28,7 +28,7 @@
 - Included hallucination mitigation strategies and detailed prompt development
 
 **Key Results:**
-- ✅ Parameter classification (named/unnamed/configuration-dependent)
+- Parameter classification (named/unnamed/configuration-dependent)
 - ✅ Cross-validation with 2 LLMs (~82% agreement)
 - ✅ Hallucination detection and filtering
 - ✅ Complete source citations for each parameter
